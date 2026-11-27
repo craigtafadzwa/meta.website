@@ -1,0 +1,93 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    match /users/{userId} {
+      allow get, list: if signedIn();
+      allow create, update: if signedIn()
+        && request.auth.uid == userId
+        && request.resource.data.keys().hasOnly([
+          "username",
+          "usernameNormalized",
+          "updatedAt"
+        ])
+        && request.resource.data.username is string
+        && request.resource.data.username.size() >= 3
+        && request.resource.data.username.size() <= 20
+        && request.resource.data.usernameNormalized is string
+        && request.resource.data.updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    match /conversations/{conversationId} {
+      function isMember(data) {
+        return signedIn() && request.auth.uid in data.members;
+      }
+
+      function validMembers(data) {
+        return data.members is list
+          && data.members.size() == 2
+          && data.members[0] != data.members[1]
+          && request.auth.uid in data.members
+          && exists(/databases/$(database)/documents/users/$(data.members[0]))
+          && exists(/databases/$(database)/documents/users/$(data.members[1]));
+      }
+
+      allow get: if signedIn()
+        && (
+          !exists(/databases/$(database)/documents/conversations/$(conversationId))
+          || request.auth.uid in resource.data.members
+        );
+      allow list: if isMember(resource.data);
+      allow create: if signedIn()
+        && validMembers(request.resource.data)
+        && request.resource.data.keys().hasOnly([
+          "members",
+          "usernames",
+          "lastMessage",
+          "createdAt",
+          "updatedAt"
+        ])
+        && request.resource.data.usernames is map
+        && request.resource.data.usernames.size() == 2
+        && request.resource.data.lastMessage is string
+        && request.resource.data.lastMessage.size() <= 2000
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+      allow update: if isMember(resource.data)
+        && request.resource.data.members == resource.data.members
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(["lastMessage", "updatedAt"])
+        && request.resource.data.lastMessage is string
+        && request.resource.data.lastMessage.size() <= 2000
+        && request.resource.data.updatedAt == request.time;
+      allow delete: if false;
+
+      match /messages/{messageId} {
+        function canAccessConversation() {
+          return signedIn()
+            && request.auth.uid in get(
+              /databases/$(database)/documents/conversations/$(conversationId)
+            ).data.members;
+        }
+
+        allow get, list: if canAccessConversation();
+        allow create: if canAccessConversation()
+          && request.resource.data.keys().hasOnly([
+            "senderId",
+            "text",
+            "createdAt"
+          ])
+          && request.resource.data.senderId == request.auth.uid
+          && request.resource.data.text is string
+          && request.resource.data.text.size() > 0
+          && request.resource.data.text.size() <= 2000
+          && request.resource.data.createdAt == request.time;
+        allow update, delete: if false;
+      }
+    }
+  }
+}
